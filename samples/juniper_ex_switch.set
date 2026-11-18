@@ -1,0 +1,35 @@
+set version 21.4R3-S5.4
+set system host-name EX4300-CORE-SW01
+set system login idle-timeout 10
+set system login message "Authorized personnel only. Activity is logged."
+set system login password minimum-length 14
+set system login password format sha512
+set system login retry-options tries-before-disconnect 3
+set system login retry-options lockout-period 5
+set system login user secops class super-user
+set system login user secops authentication encrypted-password "$6$saltedhash"
+set system login user secops authentication ssh-ed25519 "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
+set system services ssh root-login deny
+set system services ssh protocol-version v2
+set system services ssh ciphers aes256-gcm@openssh.com
+set system services ssh ciphers aes128-gcm@openssh.com
+set system services ssh macs hmac-sha2-512
+set system ntp server 10.10.10.10 key 1
+set system ntp authentication-key 1 type sha256 value "$9$ntpsecret"
+set system ntp trusted-key 1
+set system syslog host 10.10.10.50 any notice
+set system syslog host 10.10.10.50 interactive-commands any
+set system syslog host 10.10.10.50 transport tls
+set system syslog file messages any notice
+set system syslog file interactive-commands interactive-commands any
+set snmp v3 usm local-engine user snmp-mon authentication-sha256 authentication-key "$9$auth"
+set snmp v3 usm local-engine user snmp-mon privacy-aes128 privacy-key "$9$priv"
+set interfaces lo0 unit 0 family inet filter input protect-re
+set interfaces lo0 unit 0 family inet address 10.255.0.1/32
+set firewall family inet filter protect-re term allow-ssh from source-address 10.10.0.0/16
+set firewall family inet filter protect-re term allow-ssh from protocol tcp
+set firewall family inet filter protect-re term allow-ssh from destination-port 22
+set firewall family inet filter protect-re term allow-ssh then accept
+set firewall family inet filter protect-re term default-deny then discard
+set protocols bgp group CORE-IBGP authentication-key "$9$bgpsecret"
+set protocols bgp group CORE-IBGP neighbor 10.255.0.2 peer-as 65100

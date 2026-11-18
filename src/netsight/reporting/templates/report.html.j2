@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetSight Audit Report — {{ report.generated_at }}</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #121a2f;
+      --surface-2: #18233f;
+      --border: #263559;
+      --text: #e6ecf8;
+      --muted: #93a4c7;
+      --accent: #38bdf8;
+      --critical: #ef4444;
+      --high: #f97316;
+      --medium: #eab308;
+      --low: #3b82f6;
+      --info: #64748b;
+      --pass: #22c55e;
+      --warn: #f59e0b;
+      --fail: #ef4444;
+      --na: #64748b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(135deg, #0f172a 0%, #172554 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 24px 32px;
+    }
+    .header-top {
+      max-width: 1360px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #38bdf8, #6366f1);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      color: #0b1020;
+      font-size: 18px;
+    }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .meta-pills { display: flex; gap: 10px; flex-wrap: wrap; }
+    .meta-pill {
+      background: rgba(255,255,255,0.06);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 24px 32px 64px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi-value { font-size: 28px; font-weight: 700; margin-top: 6px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    .device-tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .device-tab {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .device-tab.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.12);
+    }
+    .grade-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .grade-A { background: rgba(34,197,94,0.2); color: #4ade80; }
+    .grade-B { background: rgba(56,189,248,0.2); color: #38bdf8; }
+    .grade-C { background: rgba(234,179,8,0.2); color: #facc15; }
+    .grade-D { background: rgba(249,115,22,0.2); color: #fb923c; }
+    .grade-F { background: rgba(239,68,68,0.2); color: #f87171; }
+
+    .device-panel { display: none; }
+    .device-panel.active { display: block; }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 960px) {
+      .two-col { grid-template-columns: 1fr; }
+    }
+    h2 { font-size: 16px; margin: 0 0 14px; color: var(--text); }
+
+    .fw-item { margin-bottom: 14px; }
+    .fw-item:last-child { margin-bottom: 0; }
+    .fw-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 6px;
+    }
+    .progress-track {
+      height: 8px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #22c55e, #38bdf8);
+    }
+    .progress-fill.warn { background: linear-gradient(90deg, #eab308, #f97316); }
+    .progress-fill.bad { background: linear-gradient(90deg, #ef4444, #dc2626); }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .stat-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+    }
+    .stat-box strong { font-size: 16px; }
+
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin: 20px 0 14px;
+      align-items: center;
+    }
+    .toolbar input, .toolbar select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .toolbar input { flex: 1; min-width: 220px; }
+
+    .finding-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 10px;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+    .finding-card[data-severity="CRITICAL"] { border-left-color: var(--critical); }
+    .finding-card[data-severity="HIGH"] { border-left-color: var(--high); }
+    .finding-card[data-severity="MEDIUM"] { border-left-color: var(--medium); }
+    .finding-card[data-severity="LOW"] { border-left-color: var(--low); }
+    .finding-card[data-severity="INFO"] { border-left-color: var(--info); }
+    .finding-card[data-status="PASS"] { border-left-color: var(--pass); }
+
+    .finding-head {
+      padding: 14px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      cursor: pointer;
+    }
+    .finding-head:hover { background: rgba(255,255,255,0.02); }
+    .finding-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .status-FAIL { background: rgba(239,68,68,0.18); color: #f87171; }
+    .status-WARN { background: rgba(245,158,11,0.18); color: #fbbf24; }
+    .status-PASS { background: rgba(34,197,94,0.18); color: #4ade80; }
+    .status-NA { background: rgba(100,116,139,0.2); color: #94a3b8; }
+
+    .sev-CRITICAL { background: rgba(239,68,68,0.2); color: #fca5a5; }
+    .sev-HIGH { background: rgba(249,115,22,0.2); color: #fdba74; }
+    .sev-MEDIUM { background: rgba(234,179,8,0.2); color: #fde047; }
+    .sev-LOW { background: rgba(59,130,246,0.2); color: #93c5fd; }
+    .sev-INFO { background: rgba(100,116,139,0.2); color: #cbd5e1; }
+
+    .rule-id { font-family: var(--mono); font-size: 12px; color: var(--accent); }
+    .finding-title { font-weight: 600; font-size: 14px; }
+    .finding-cat { font-size: 12px; color: var(--muted); }
+
+    .finding-body {
+      display: none;
+      padding: 0 18px 16px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .finding-card.open .finding-body { display: block; }
+    .section-lbl {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 12px 0 6px;
+      font-weight: 700;
+    }
+    .evidence-list {
+      margin: 0;
+      padding-left: 18px;
+      color: #cbd5e1;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .fw-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+    .fw-tag {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .cli-wrap {
+      position: relative;
+      background: #070b16;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+      color: #7dd3fc;
+      overflow-x: auto;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-top">
+      <div class="brand">
+        <div class="brand-badge">NS</div>
+        <div>
+          <h1>NetSight Configuration Security &amp; Compliance Audit</h1>
+          <div class="subtitle">Offline Configuration-Led Risk &amp; Policy Modeling Report</div>
+        </div>
+      </div>
+      <div class="meta-pills">
+        <span class="meta-pill">Generated: {{ report.generated_at }}</span>
+        <span class="meta-pill">NetSight v{{ report.tool_version }}</span>
+        <span class="meta-pill">Devices: {{ report.devices | length }}</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label">Average Risk Score</div>
+        <div class="kpi-value">{{ report.overall_risk_score }} <span style="font-size:14px;color:var(--muted)">/ 100</span></div>
+        <div class="kpi-sub">Lower is more secure</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Failed &amp; Warned Controls</div>
+        <div class="kpi-value" style="color:var(--critical)">{{ report.total_findings_failed }}</div>
+        <div class="kpi-sub">Across {{ report.devices | length }} device(s)</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Passed Controls</div>
+        <div class="kpi-value" style="color:var(--pass)">{{ report.total_findings_passed }}</div>
+        <div class="kpi-sub">Verified compliant settings</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Audited Vendors</div>
+        <div class="kpi-value" style="font-size:20px;padding-top:6px;">
+          {{ report.devices | map(attribute='vendor.value') | unique | list | join(', ') | upper }}
+        </div>
+        <div class="kpi-sub">Offline configuration audit</div>
+      </div>
+    </div>
+
+    <div class="device-tabs">
+      {% for dev in report.devices %}
+      <button class="device-tab {% if loop.first %}active{% endif %}" onclick="selectDevice({{ loop.index0 }})">
+        <span>{{ dev.hostname }}</span>
+        <span style="font-size:12px;color:var(--muted)">{{ dev.vendor.value }}</span>
+        <span class="grade-pill grade-{{ dev.security_rating }}">Grade {{ dev.security_rating }} ({{ dev.risk_score }})</span>
+      </button>
+      {% endfor %}
+    </div>
+
+    {% for dev in report.devices %}
+    <section class="device-panel {% if loop.first %}active{% endif %}" id="device-panel-{{ loop.index0 }}">
+      <div class="two-col">
+        <div class="card">
+          <h2>Compliance Framework Scorecards — {{ dev.hostname }}</h2>
+          {% for fw in dev.framework_scores %}
+          <div class="fw-item">
+            <div class="fw-header">
+              <span><strong>{{ fw.framework.value }}</strong> ({{ fw.passed }} pass / {{ fw.failed }} fail / {{ fw.warned }} warn)</span>
+              <strong>{{ fw.compliance_percent }}%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill {% if fw.compliance_percent < 50 %}bad{% elif fw.compliance_percent < 80 %}warn{% endif %}"
+                   style="width: {{ fw.compliance_percent }}%"></div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+
+        <div class="card">
+          <h2>Device &amp; Firewall Policy Telemetry</h2>
+          <div class="stat-grid">
+            <div class="stat-box"><span>Platform / OS</span><strong>{{ dev.platform }} {{ dev.os_version }}</strong></div>
+            <div class="stat-box"><span>Security Rating</span><strong>{{ dev.security_rating }} ({{ dev.risk_score }}/100)</strong></div>
+            <div class="stat-box"><span>Critical / High</span><strong style="color:var(--critical)">{{ dev.severity_counts.get('CRITICAL', 0) }} / {{ dev.severity_counts.get('HIGH', 0) }}</strong></div>
+            <div class="stat-box"><span>Medium / Low</span><strong style="color:var(--medium)">{{ dev.severity_counts.get('MEDIUM', 0) }} / {{ dev.severity_counts.get('LOW', 0) }}</strong></div>
+            <div class="stat-box"><span>Total FW Policies</span><strong>{{ dev.policy_summary.total_policies }}</strong></div>
+            <div class="stat-box"><span>Shadowed / Redundant</span><strong>{{ dev.policy_summary.shadowed_policies }} / {{ dev.policy_summary.redundant_policies }}</strong></div>
+            <div class="stat-box"><span>Overly Permissive</span><strong>{{ dev.policy_summary.overly_permissive_policies }}</strong></div>
+            <div class="stat-box"><span>Unlogged / No UTM</span><strong>{{ dev.policy_summary.unlogged_policies }} / {{ dev.policy_summary.missing_inspection_policies }}</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <input type="text" placeholder="Search rule ID, title, evidence, or CLI..." oninput="filterFindings({{ loop.index0 }})" id="search-{{ loop.index0 }}" />
+        <select onchange="filterFindings({{ loop.index0 }})" id="status-{{ loop.index0 }}">
+          <option value="ALL">All Statuses</option>
+          <option value="FAIL" selected>FAIL Only</option>
+          <option value="FAIL_WARN">FAIL + WARN</option>
+          <option value="PASS">PASS Only</option>
+          <option value="N/A">N/A</option>
+        </select>
+        <select onchange="filterFindings({{ loop.index0 }})" id="severity-{{ loop.index0 }}">
+          <option value="ALL">All Severities</option>
+          <option value="CRITICAL">CRITICAL</option>
+          <option value="HIGH">HIGH</option>
+          <option value="MEDIUM">MEDIUM</option>
+          <option value="LOW">LOW</option>
+          <option value="INFO">INFO</option>
+        </select>
+      </div>
+
+      <div class="findings-list" id="findings-{{ loop.index0 }}">
+        {% for f in dev.findings %}
+        <div class="finding-card {% if f.status.value in ['FAIL', 'WARN'] and loop.index <= 5 %}open{% endif %}"
+             data-status="{{ f.status.value }}"
+             data-severity="{{ f.severity.value }}"
+             data-text="{{ (f.rule_id ~ ' ' ~ f.title ~ ' ' ~ f.category.value ~ ' ' ~ f.summary ~ ' ' ~ (f.evidence | join(' '))) | lower }}">
+          <div class="finding-head" onclick="this.parentElement.classList.toggle('open')">
+            <div class="finding-title-row">
+              <span class="badge status-{{ 'NA' if f.status.value == 'N/A' else f.status.value }}">{{ f.status.value }}</span>
+              <span class="badge sev-{{ f.severity.value }}">{{ f.severity.value }}</span>
+              <span class="rule-id">{{ f.rule_id }}</span>
+              <span class="finding-title">{{ f.title }}</span>
+            </div>
+            <span class="finding-cat">{{ f.category.value }}</span>
+          </div>
+          <div class="finding-body">
+            <p style="margin:10px 0 4px;">{{ f.summary }}</p>
+            {% if f.impact %}
+            <div class="section-lbl">Risk Impact</div>
+            <p style="margin:0;color:#cbd5e1;">{{ f.impact }}</p>
+            {% endif %}
+            {% if f.evidence %}
+            <div class="section-lbl">Configuration Evidence</div>
+            <ul class="evidence-list">
+              {% for ev in f.evidence %}
+              <li>{{ ev }}</li>
+              {% endfor %}
+            </ul>
+            {% endif %}
+            {% if f.frameworks %}
+            <div class="section-lbl">Compliance Controls</div>
+            <div class="fw-tags">
+              {% for ref in f.frameworks %}
+              <span class="fw-tag">{{ ref.framework.value }} · {{ ref.control_id }}</span>
+              {% endfor %}
+            </div>
+            {% endif %}
+            {% if f.remediation_cli %}
+            <div class="section-lbl">Device-Specific Remediation CLI</div>
+            <div class="cli-wrap">
+              <button class="copy-btn" onclick="copyCli(this)">Copy CLI</button>
+              <code>{{ f.remediation_cli }}</code>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+  </main>
+
+  <script>
+    function selectDevice(idx) {
+      document.querySelectorAll('.device-tab').forEach((el, i) => el.classList.toggle('active', i === idx));
+      document.querySelectorAll('.device-panel').forEach((el, i) => el.classList.toggle('active', i === idx));
+    }
+
+    function filterFindings(idx) {
+      const q = document.getElementById('search-' + idx).value.trim().toLowerCase();
+      const status = document.getElementById('status-' + idx).value;
+      const sev = document.getElementById('severity-' + idx).value;
+      const cards = document.querySelectorAll('#findings-' + idx + ' .finding-card');
+
+      cards.forEach(card => {
+        const cs = card.dataset.status;
+        const csev = card.dataset.severity;
+        const ctxt = card.dataset.text || '';
+
+        let statusOk = true;
+        if (status === 'FAIL_WARN') statusOk = (cs === 'FAIL' || cs === 'WARN');
+        else if (status !== 'ALL') statusOk = (cs === status);
+
+        const sevOk = (sev === 'ALL') || (csev === sev);
+        const textOk = !q || ctxt.includes(q);
+
+        card.style.display = (statusOk && sevOk && textOk) ? 'block' : 'none';
+      });
+    }
+
+    function copyCli(btn) {
+      const code = btn.parentElement.querySelector('code').innerText;
+      navigator.clipboard.writeText(code).then(() => {
+        const orig = btn.innerText;
+        btn.innerText = 'Copied!';
+        setTimeout(() => btn.innerText = orig, 1400);
+      });
+    }
+
+    // Apply default FAIL+WARN view or FAIL view on load
+    document.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('.device-panel').forEach((_, idx) => {
+        document.getElementById('status-' + idx).value = 'FAIL_WARN';
+        filterFindings(idx);
+      });
+    });
+  </script>
+</body>
+</html>
