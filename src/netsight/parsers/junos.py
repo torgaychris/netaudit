@@ -50,23 +50,37 @@ def _strip_junos_comments(text: str) -> str:
 
 
 def _parse_set_tree(text: str) -> dict[str, Any]:
-    """Parse Junos `set ...` commands into a nested dict tree."""
+    """Parse Junos `set ...` and `deactivate ...` commands into a nested dict tree."""
     root: dict[str, Any] = {}
+    inactive_paths: list[list[str]] = []
+
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        if not line.startswith("set "):
+
+        is_deactivate = False
+        if line.startswith("set "):
+            body = line[4:]
+        elif line.startswith("deactivate "):
+            body = line[11:]
+            is_deactivate = True
+        else:
             continue
+
         try:
-            tokens = shlex.split(line[4:], posix=True)
+            tokens = shlex.split(body, posix=True)
         except ValueError:
-            tokens = [t.strip('"').strip("'") for t in line[4:].split()]
+            tokens = [t.strip('"').strip("'") for t in body.split()]
         if not tokens:
             continue
 
+        if is_deactivate:
+            inactive_paths.append(tokens)
+            continue
+
         cur: Any = root
-        for idx, tok in enumerate(tokens[:-1]):
+        for tok in tokens[:-1]:
             if not isinstance(cur, dict):
                 break
             nxt = cur.get(tok)
@@ -78,6 +92,17 @@ def _parse_set_tree(text: str) -> dict[str, Any]:
             # Keep last token as a marker key or list leaf
             if last not in cur:
                 cur[last] = {}
+
+    for path in inactive_paths:
+        cur: Any = root
+        for tok in path:
+            if not isinstance(cur, dict) or tok not in cur:
+                cur = None
+                break
+            cur = cur[tok]
+        if isinstance(cur, dict):
+            cur["_inactive"] = True
+
     return root
 
 
@@ -255,8 +280,9 @@ class JunosParser(BaseParser):
     def parse(self, text: str, source_file: str = "") -> DeviceConfig:
         """Parse Junos configuration into canonical DeviceConfig."""
         cleaned = _strip_junos_comments(text)
-        set_lines = [ln for ln in cleaned.splitlines() if ln.strip().startswith("set ")]
-        is_set_format = len(set_lines) >= 2 and "{" not in cleaned[:1000]
+        set_lines = [ln for ln in cleaned.splitlines() if ln.strip().startswith(("set ", "deactivate "))]
+        has_block_braces = bool(re.search(r"(?m)^\s*[A-Za-z0-9_.-]+(?:\s+[^\s{]+)*\s*\{\s*$", cleaned))
+        is_set_format = len(set_lines) >= 2 and not has_block_braces
 
         if is_set_format:
             tree = _parse_set_tree(cleaned)
@@ -276,9 +302,9 @@ class JunosParser(BaseParser):
         admin_users = self._parse_admin_users(sys_node)
         interfaces = self._parse_interfaces(tree)
         zones = self._parse_zones(tree, interfaces)
-        addresses = self._parse_addresses(tree)
+        addresses, zone_addresses = self._parse_addresses_with_zones(tree)
         services = self._parse_services(tree)
-        policies, default_pol = self._parse_policies(tree, addresses, services)
+        policies, default_pol = self._parse_policies(tree, addresses, services, zone_addresses=zone_addresses)
         stateless_filters = self._parse_stateless_filters(tree)
         snmp = self._parse_snmp(tree)
         logging = self._parse_logging(sys_node)
@@ -333,7 +359,20 @@ class JunosParser(BaseParser):
 
         web_node = _get_in(services_node, "web-management")
         http_enabled = "http" in web_node and not _get_in(web_node, "http").get("_inactive", False)
-        https_enabled = "https" in web_node and not _get_in(web_node, "https").get("_inactive", False)
+        https_node = _get_in(web_node, "https")
+        https_enabled = "https" in web_node and not https_node.get("_inactive", False)
+
+        tls_versions: list[str] = []
+        if https_enabled:
+            tls_versions.extend(_keys(_get_in(https_node, "ssl-protocol")))
+            tls_versions.extend(_keys(_get_in(https_node, "tls-version")))
+            for cipher in _keys(_get_in(https_node, "ciphers")):
+                low = cipher.lower()
+                if low in {"weak", "tls1", "tls10", "tls1.0", "sslv3"}:
+                    tls_versions.append("tls1.0" if low in {"weak", "tls1", "tls10"} else low)
+                else:
+                    tls_versions.append(cipher)
+            tls_versions = list(dict.fromkeys(tls_versions))
 
         login_node = _get_in(sys_node, "login")
         idle_str = _first_key(_get_in(login_node, "idle-timeout"), "")
@@ -357,6 +396,7 @@ class JunosParser(BaseParser):
             http_enabled=http_enabled,
             https_enabled=https_enabled,
             ftp_enabled=ftp_enabled,
+            tls_versions=tls_versions,
             admin_timeout_minutes=idle_min,
             pre_login_banner_enabled=bool(pre_banner_text),
             pre_login_banner_text=pre_banner_text,
@@ -480,43 +520,55 @@ class JunosParser(BaseParser):
         return zones
 
     def _parse_addresses(self, tree: dict[str, Any]) -> dict[str, AddressObject]:
+        addrs, _ = self._parse_addresses_with_zones(tree)
+        return addrs
+
+    def _parse_addresses_with_zones(
+        self, tree: dict[str, Any]
+    ) -> tuple[dict[str, AddressObject], dict[str, dict[str, AddressObject]]]:
         addrs: dict[str, AddressObject] = {
             "any": AddressObject(name="any", kind="any", values=["0.0.0.0/0"]),
             "any-ipv4": AddressObject(name="any-ipv4", kind="any", values=["0.0.0.0/0"]),
             "all": AddressObject(name="all", kind="any", values=["0.0.0.0/0"]),
         }
+        zone_addrs: dict[str, dict[str, AddressObject]] = {}
 
-        def extract_book(book_node: dict[str, Any]) -> None:
+        def extract_book(book_node: dict[str, Any], target: dict[str, AddressObject]) -> None:
             for aname in _keys(_get_in(book_node, "address")):
                 adata = _get_in(book_node, "address", aname)
                 # Junos address can be `address <name> 10.0.0.0/8;` or `address <name> { 10.0.0.0/8; }` or `dns-name`
                 cidr_candidate = _first_key(adata, "")
                 if cidr_candidate == "dns-name":
                     fqdn = _first_key(_get_in(adata, "dns-name"), "")
-                    addrs[aname] = AddressObject(name=aname, kind="fqdn", values=[fqdn])
+                    target[aname] = AddressObject(name=aname, kind="fqdn", values=[fqdn])
                 elif cidr_candidate:
                     norm = normalize_cidr(cidr_candidate) or cidr_candidate
-                    addrs[aname] = AddressObject(name=aname, kind="subnet", values=[norm])
+                    target[aname] = AddressObject(name=aname, kind="subnet", values=[norm])
 
             for sname in _keys(_get_in(book_node, "address-set")):
                 sdata = _get_in(book_node, "address-set", sname)
                 members = _keys(_get_in(sdata, "address")) + _keys(_get_in(sdata, "address-set"))
-                addrs[sname] = AddressObject(name=sname, kind="group", members=members)
+                target[sname] = AddressObject(name=sname, kind="group", members=members)
 
         # Global address book
-        extract_book(_get_in(tree, "security", "address-book", "global"))
+        extract_book(_get_in(tree, "security", "address-book", "global"), addrs)
         # Zone-level address books
         zones_node = _get_in(tree, "security", "zones", "security-zone")
         for zname in _keys(zones_node):
-            extract_book(_get_in(zones_node, zname, "address-book"))
+            zbook: dict[str, AddressObject] = {}
+            extract_book(_get_in(zones_node, zname, "address-book"), zbook)
+            if zbook:
+                zone_addrs[zname] = zbook
+                addrs.update(zbook)
 
-        return addrs
+        return addrs, zone_addrs
 
     def _resolve_address_cidrs(
         self,
         names: list[str],
         addresses: dict[str, AddressObject],
         seen: set[str] | None = None,
+        zone_book: dict[str, AddressObject] | None = None,
     ) -> list[str]:
         if seen is None:
             seen = set()
@@ -528,14 +580,14 @@ class JunosParser(BaseParser):
             if name.lower() in {"any", "any-ipv4", "all"}:
                 cidrs.append("0.0.0.0/0")
                 continue
-            obj = addresses.get(name)
+            obj = (zone_book or {}).get(name) or addresses.get(name)
             if obj is None:
                 norm = normalize_cidr(name)
                 if norm:
                     cidrs.append(norm)
                 continue
             if obj.kind == "group":
-                cidrs.extend(self._resolve_address_cidrs(obj.members, addresses, seen))
+                cidrs.extend(self._resolve_address_cidrs(obj.members, addresses, seen, zone_book=zone_book))
             else:
                 cidrs.extend(obj.values)
         return list(dict.fromkeys(cidrs))
@@ -597,10 +649,12 @@ class JunosParser(BaseParser):
         tree: dict[str, Any],
         addresses: dict[str, AddressObject],
         services: dict[str, ServiceObject],
+        zone_addresses: dict[str, dict[str, AddressObject]] | None = None,
     ) -> tuple[list[FirewallPolicy], str]:
         policies_root = _get_in(tree, "security", "policies")
         policies: list[FirewallPolicy] = []
         order_idx = 0
+        zbooks = zone_addresses or {}
 
         def extract_policy_block(src_zone: str, dst_zone: str, pol_container: dict[str, Any]) -> None:
             nonlocal order_idx
@@ -648,8 +702,12 @@ class JunosParser(BaseParser):
                         log_mode=log_mode,
                         utm_enabled=utm_enabled,
                         security_profiles=profiles,
-                        resolved_src_cidrs=self._resolve_address_cidrs(src_addrs, addresses),
-                        resolved_dst_cidrs=self._resolve_address_cidrs(dst_addrs, addresses),
+                        resolved_src_cidrs=self._resolve_address_cidrs(
+                            src_addrs, addresses, zone_book=zbooks.get(src_zone)
+                        ),
+                        resolved_dst_cidrs=self._resolve_address_cidrs(
+                            dst_addrs, addresses, zone_book=zbooks.get(dst_zone)
+                        ),
                         resolved_ports=self._resolve_service_ports(apps, services),
                     )
                 )
@@ -762,14 +820,31 @@ class JunosParser(BaseParser):
 
     def _parse_logging(self, sys_node: dict[str, Any]) -> LoggingConfig:
         syslog_node = _get_in(sys_node, "syslog")
-        hosts = _keys(_get_in(syslog_node, "host"))
-        files = _keys(_get_in(syslog_node, "file"))
-        user_cmds = "interactive-commands" in str(syslog_node)
+        hosts_node = _get_in(syslog_node, "host")
+        files_node = _get_in(syslog_node, "file")
+        hosts = _keys(hosts_node)
+        files = _keys(files_node)
+
+        user_cmds = "interactive-commands" in syslog_node
+        if not user_cmds:
+            for f in files:
+                if "interactive-commands" in _get_in(files_node, f):
+                    user_cmds = True
+                    break
+        if not user_cmds:
+            for h in hosts:
+                if "interactive-commands" in _get_in(hosts_node, h):
+                    user_cmds = True
+                    break
+
         syslog_tls = False
         for h in hosts:
-            hdata = _get_in(syslog_node, "host", h)
-            if "tls" in str(hdata).lower():
+            hdata = _get_in(hosts_node, h)
+            transport = _get_in(hdata, "transport")
+            if "tls" in transport or "tls-profile" in hdata:
                 syslog_tls = True
+                break
+
         return LoggingConfig(
             syslog_enabled=bool(hosts),
             syslog_servers=hosts,

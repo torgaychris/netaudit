@@ -501,11 +501,31 @@
 
     function copyCli(btn) {
       const code = btn.parentElement.querySelector('code').innerText;
-      navigator.clipboard.writeText(code).then(() => {
+      const markCopied = () => {
         const orig = btn.innerText;
         btn.innerText = 'Copied!';
         setTimeout(() => btn.innerText = orig, 1400);
-      });
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(markCopied).catch(() => fallbackCopy(code, markCopied));
+      } else {
+        fallbackCopy(code, markCopied);
+      }
+    }
+
+    function fallbackCopy(text, onDone) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        onDone();
+      } finally {
+        document.body.removeChild(ta);
+      }
     }
 
     // Apply default FAIL+WARN view or FAIL view on load
