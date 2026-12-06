@@ -158,8 +158,13 @@ class FortiOSParser(BaseParser):
         """Parse FortiOS configuration into DeviceConfig."""
         tree, meta = _parse_fortios_tree(text)
 
-        # Handle VDOM-wrapped configs by merging root & global/vdoms if present
+        # Handle VDOM-wrapped configs by merging root, global, and per-VDOM trees
         global_tree = tree.get("global", {}) if "global" in tree and "system global" not in tree else tree
+        vdom_trees: dict[str, dict[str, Any]] = {
+            k: v
+            for k, v in tree.get("vdom", {}).get("_entries", {}).items()
+            if isinstance(v, dict)
+        }
 
         sys_global = global_tree.get("system global", {})
         hostname = _as_str(sys_global.get("hostname"), "fortigate-unknown")
@@ -169,20 +174,20 @@ class FortiOSParser(BaseParser):
         management = self._parse_management(global_tree, sys_global)
         password_policy = self._parse_password_policy(global_tree, sys_global)
         admin_users = self._parse_admin_users(global_tree)
-        interfaces = self._parse_interfaces(global_tree, tree)
-        zones = self._parse_zones(global_tree, tree, interfaces)
-        addresses = self._parse_addresses(tree, global_tree)
-        services = self._parse_services(tree, global_tree)
-        policies = self._parse_policies(tree, global_tree, addresses, services)
+        interfaces = self._parse_interfaces(global_tree, tree, vdom_trees)
+        zones = self._parse_zones(global_tree, tree, interfaces, vdom_trees)
+        addresses = self._parse_addresses(tree, global_tree, vdom_trees)
+        services = self._parse_services(tree, global_tree, vdom_trees)
+        policies = self._parse_policies(tree, global_tree, addresses, services, vdom_trees)
         snmp = self._parse_snmp(global_tree)
-        logging = self._parse_logging(global_tree, tree)
+        logging = self._parse_logging(global_tree, tree, vdom_trees)
         ntp = self._parse_ntp(global_tree)
-        routing = self._parse_routing(tree, global_tree)
+        routing = self._parse_routing(tree, global_tree, vdom_trees)
 
         ha_cfg = global_tree.get("system ha", {})
         ha_mode = _as_str(ha_cfg.get("mode"), "standalone").lower()
         ha_enabled = ha_mode not in {"", "standalone"}
-        fortios_settings = self._parse_fortios_settings(tree, global_tree, sys_global)
+        fortios_settings = self._parse_fortios_settings(tree, global_tree, sys_global, vdom_trees)
 
         return DeviceConfig(
             source_file=source_file,
@@ -317,10 +322,19 @@ class FortiOSParser(BaseParser):
             )
         return users
 
-    def _parse_interfaces(self, global_tree: dict[str, Any], tree: dict[str, Any]) -> list[InterfaceConfig]:
-        entries = global_tree.get("system interface", {}).get("_entries", {})
+    def _parse_interfaces(
+        self,
+        global_tree: dict[str, Any],
+        tree: dict[str, Any],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
+    ) -> list[InterfaceConfig]:
+        entries: dict[str, Any] = {}
+        entries.update(global_tree.get("system interface", {}).get("_entries", {}))
         if not entries and "system interface" in tree:
-            entries = tree["system interface"].get("_entries", {})
+            entries.update(tree["system interface"].get("_entries", {}))
+        for vtree in (vdom_trees or {}).values():
+            for name, data in vtree.get("system interface", {}).get("_entries", {}).items():
+                entries.setdefault(name, data)
 
         interfaces: list[InterfaceConfig] = []
         for name, data in entries.items():
@@ -347,11 +361,14 @@ class FortiOSParser(BaseParser):
         global_tree: dict[str, Any],
         tree: dict[str, Any],
         interfaces: list[InterfaceConfig],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
     ) -> list[ZoneConfig]:
-        zone_entries = (
-            tree.get("system zone", {}).get("_entries", {})
-            or global_tree.get("system zone", {}).get("_entries", {})
-        )
+        zone_entries: dict[str, Any] = {}
+        zone_entries.update(tree.get("system zone", {}).get("_entries", {}))
+        zone_entries.update(global_tree.get("system zone", {}).get("_entries", {}))
+        for vtree in (vdom_trees or {}).values():
+            zone_entries.update(vtree.get("system zone", {}).get("_entries", {}))
+
         iface_by_name = {i.name: i for i in interfaces}
         zones: list[ZoneConfig] = []
         mapped_ifaces: set[str] = set()
@@ -382,16 +399,23 @@ class FortiOSParser(BaseParser):
                 )
         return zones
 
-    def _parse_addresses(self, tree: dict[str, Any], global_tree: dict[str, Any]) -> dict[str, AddressObject]:
+    def _parse_addresses(
+        self,
+        tree: dict[str, Any],
+        global_tree: dict[str, Any],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, AddressObject]:
         addrs: dict[str, AddressObject] = {
             "all": AddressObject(name="all", kind="any", values=["0.0.0.0/0"]),
             "any": AddressObject(name="any", kind="any", values=["0.0.0.0/0"]),
         }
 
-        addr_entries = (
-            tree.get("firewall address", {}).get("_entries", {})
-            or global_tree.get("firewall address", {}).get("_entries", {})
-        )
+        addr_entries: dict[str, Any] = {}
+        addr_entries.update(global_tree.get("firewall address", {}).get("_entries", {}))
+        addr_entries.update(tree.get("firewall address", {}).get("_entries", {}))
+        for vtree in (vdom_trees or {}).values():
+            addr_entries.update(vtree.get("firewall address", {}).get("_entries", {}))
+
         for name, data in addr_entries.items():
             addr_type = _as_str(data.get("type"), "ipmask").lower()
             if addr_type in {"ipmask", ""}:
@@ -415,10 +439,12 @@ class FortiOSParser(BaseParser):
             else:
                 addrs[name] = AddressObject(name=name, kind=addr_type, values=[])
 
-        grp_entries = (
-            tree.get("firewall addrgrp", {}).get("_entries", {})
-            or global_tree.get("firewall addrgrp", {}).get("_entries", {})
-        )
+        grp_entries: dict[str, Any] = {}
+        grp_entries.update(global_tree.get("firewall addrgrp", {}).get("_entries", {}))
+        grp_entries.update(tree.get("firewall addrgrp", {}).get("_entries", {}))
+        for vtree in (vdom_trees or {}).values():
+            grp_entries.update(vtree.get("firewall addrgrp", {}).get("_entries", {}))
+
         for name, data in grp_entries.items():
             members = _as_list(data.get("member"))
             addrs[name] = AddressObject(name=name, kind="group", members=members)
@@ -456,7 +482,12 @@ class FortiOSParser(BaseParser):
                 cidrs.extend(obj.values)
         return list(dict.fromkeys(cidrs))
 
-    def _parse_services(self, tree: dict[str, Any], global_tree: dict[str, Any]) -> dict[str, ServiceObject]:
+    def _parse_services(
+        self,
+        tree: dict[str, Any],
+        global_tree: dict[str, Any],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, ServiceObject]:
         services: dict[str, ServiceObject] = {}
         for k, ports in BUILTIN_SERVICES.items():
             services[k.upper()] = ServiceObject(
@@ -465,10 +496,12 @@ class FortiOSParser(BaseParser):
                 is_any=(k in {"all", "any"}),
             )
 
-        svc_entries = (
-            tree.get("firewall service custom", {}).get("_entries", {})
-            or global_tree.get("firewall service custom", {}).get("_entries", {})
-        )
+        svc_entries: dict[str, Any] = {}
+        svc_entries.update(global_tree.get("firewall service custom", {}).get("_entries", {}))
+        svc_entries.update(tree.get("firewall service custom", {}).get("_entries", {}))
+        for vtree in (vdom_trees or {}).values():
+            svc_entries.update(vtree.get("firewall service custom", {}).get("_entries", {}))
+
         for name, data in svc_entries.items():
             ports: list[ServicePortRange] = []
             proto = _as_str(data.get("protocol"), "TCP/UDP/SCTP").upper()
@@ -483,10 +516,12 @@ class FortiOSParser(BaseParser):
             is_any = any(p.protocol == "any" and p.start_port == 0 and p.end_port == 65535 for p in ports)
             services[name] = ServiceObject(name=name, ports=ports, is_any=is_any)
 
-        grp_entries = (
-            tree.get("firewall service group", {}).get("_entries", {})
-            or global_tree.get("firewall service group", {}).get("_entries", {})
-        )
+        grp_entries: dict[str, Any] = {}
+        grp_entries.update(global_tree.get("firewall service group", {}).get("_entries", {}))
+        grp_entries.update(tree.get("firewall service group", {}).get("_entries", {}))
+        for vtree in (vdom_trees or {}).values():
+            grp_entries.update(vtree.get("firewall service group", {}).get("_entries", {}))
+
         for name, data in grp_entries.items():
             members = _as_list(data.get("member"))
             services[name] = ServiceObject(name=name, members=members)
@@ -523,69 +558,90 @@ class FortiOSParser(BaseParser):
         global_tree: dict[str, Any],
         addresses: dict[str, AddressObject],
         services: dict[str, ServiceObject],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
     ) -> list[FirewallPolicy]:
-        pol_entries = (
+        pol_sources: list[tuple[str | None, dict[str, Any]]] = []
+        root_pols = (
             tree.get("firewall policy", {}).get("_entries", {})
             or global_tree.get("firewall policy", {}).get("_entries", {})
         )
+        if root_pols:
+            pol_sources.append((None, root_pols))
+        multi_vdom = len(vdom_trees or {}) > 1
+        for vdom_name, vtree in (vdom_trees or {}).items():
+            v_pols = vtree.get("firewall policy", {}).get("_entries", {})
+            if v_pols:
+                pol_sources.append((vdom_name, v_pols))
+
         policies: list[FirewallPolicy] = []
-        for idx, (pid, data) in enumerate(pol_entries.items()):
-            action_raw = _as_str(data.get("action"), "deny").lower()
-            action_map = {
-                "accept": PolicyAction.ALLOW,
-                "allow": PolicyAction.ALLOW,
-                "deny": PolicyAction.DENY,
-                "ipsec": PolicyAction.IPSEC,
-            }
-            action = action_map.get(action_raw, PolicyAction.UNKNOWN)
-            enabled = _as_str(data.get("status"), "enable").lower() != "disable"
+        order_idx = 0
+        for vdom_name, pol_entries in pol_sources:
+            for pid, data in pol_entries.items():
+                action_raw = _as_str(data.get("action"), "deny").lower()
+                action_map = {
+                    "accept": PolicyAction.ALLOW,
+                    "allow": PolicyAction.ALLOW,
+                    "deny": PolicyAction.DENY,
+                    "ipsec": PolicyAction.IPSEC,
+                }
+                action = action_map.get(action_raw, PolicyAction.UNKNOWN)
+                enabled = _as_str(data.get("status"), "enable").lower() != "disable"
 
-            logtraffic = _as_str(data.get("logtraffic"), "utm").lower()
-            log_enabled = logtraffic in {"all", "utm"}
+                logtraffic = _as_str(data.get("logtraffic"), "utm").lower()
+                log_enabled = logtraffic in {"all", "utm"}
 
-            profiles: dict[str, str] = {}
-            for pkey in (
-                "ips-sensor",
-                "av-profile",
-                "webfilter-profile",
-                "dnsfilter-profile",
-                "application-list",
-                "ssl-ssh-profile",
-            ):
-                if data.get(pkey):
-                    profiles[pkey] = _as_str(data[pkey])
+                profiles: dict[str, str] = {}
+                for pkey in (
+                    "ips-sensor",
+                    "av-profile",
+                    "webfilter-profile",
+                    "dnsfilter-profile",
+                    "application-list",
+                    "ssl-ssh-profile",
+                ):
+                    if data.get(pkey):
+                        profiles[pkey] = _as_str(data[pkey])
 
-            utm_enabled = _as_str(data.get("utm-status"), "disable").lower() == "enable" or bool(
-                {k: v for k, v in profiles.items() if k != "ssl-ssh-profile"}
-            )
-
-            src_addrs = _as_list(data.get("srcaddr"))
-            dst_addrs = _as_list(data.get("dstaddr"))
-            svcs = _as_list(data.get("service"))
-
-            policies.append(
-                FirewallPolicy(
-                    id=str(pid),
-                    name=_as_str(data.get("name"), f"policy-{pid}"),
-                    order_index=idx,
-                    enabled=enabled,
-                    src_zones=_as_list(data.get("srcintf")),
-                    dst_zones=_as_list(data.get("dstintf")),
-                    src_addresses=src_addrs,
-                    dst_addresses=dst_addrs,
-                    services=svcs,
-                    action=action,
-                    log_enabled=log_enabled,
-                    log_mode=logtraffic,
-                    utm_enabled=utm_enabled,
-                    security_profiles=profiles,
-                    nat_enabled=_as_str(data.get("nat"), "disable").lower() == "enable",
-                    comments=_as_str(data.get("comments"), ""),
-                    resolved_src_cidrs=self._resolve_address_cidrs(src_addrs, addresses),
-                    resolved_dst_cidrs=self._resolve_address_cidrs(dst_addrs, addresses),
-                    resolved_ports=self._resolve_service_ports(svcs, services),
+                utm_enabled = _as_str(data.get("utm-status"), "disable").lower() == "enable" or bool(
+                    {k: v for k, v in profiles.items() if k != "ssl-ssh-profile"}
                 )
-            )
+
+                src_addrs = _as_list(data.get("srcaddr"))
+                dst_addrs = _as_list(data.get("dstaddr"))
+                svcs = _as_list(data.get("service"))
+                src_zones = _as_list(data.get("srcintf"))
+                dst_zones = _as_list(data.get("dstintf"))
+                if multi_vdom and vdom_name:
+                    src_zones = [f"{vdom_name}:{z}" for z in src_zones]
+                    dst_zones = [f"{vdom_name}:{z}" for z in dst_zones]
+                    full_pid = f"{vdom_name}:{pid}"
+                else:
+                    full_pid = str(pid)
+
+                policies.append(
+                    FirewallPolicy(
+                        id=full_pid,
+                        name=_as_str(data.get("name"), f"policy-{pid}"),
+                        order_index=order_idx,
+                        enabled=enabled,
+                        src_zones=src_zones,
+                        dst_zones=dst_zones,
+                        src_addresses=src_addrs,
+                        dst_addresses=dst_addrs,
+                        services=svcs,
+                        action=action,
+                        log_enabled=log_enabled,
+                        log_mode=logtraffic,
+                        utm_enabled=utm_enabled,
+                        security_profiles=profiles,
+                        nat_enabled=_as_str(data.get("nat"), "disable").lower() == "enable",
+                        comments=_as_str(data.get("comments"), ""),
+                        resolved_src_cidrs=self._resolve_address_cidrs(src_addrs, addresses),
+                        resolved_dst_cidrs=self._resolve_address_cidrs(dst_addrs, addresses),
+                        resolved_ports=self._resolve_service_ports(svcs, services),
+                    )
+                )
+                order_idx += 1
         return policies
 
     def _parse_snmp(self, global_tree: dict[str, Any]) -> SnmpConfig:
@@ -631,31 +687,42 @@ class FortiOSParser(BaseParser):
 
         return SnmpConfig(enabled=enabled, communities=communities, v3_users=v3_users)
 
-    def _parse_logging(self, global_tree: dict[str, Any], tree: dict[str, Any]) -> LoggingConfig:
+    def _parse_logging(
+        self,
+        global_tree: dict[str, Any],
+        tree: dict[str, Any],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
+    ) -> LoggingConfig:
         syslog_servers: list[str] = []
         syslog_enabled = False
         syslog_tls = False
 
-        for key in ("log syslogd setting", "log syslogd2 setting", "log syslogd3 setting", "log syslogd4 setting"):
-            sec = global_tree.get(key) or tree.get(key) or {}
-            if _as_str(sec.get("status"), "disable").lower() == "enable":
-                syslog_enabled = True
-                srv = _as_str(sec.get("server"))
-                if srv:
-                    syslog_servers.append(srv)
-                enc = _as_str(sec.get("enc-algorithm"), "").lower()
-                if enc and enc != "disable":
-                    syslog_tls = True
+        trees = [global_tree, tree, *(vdom_trees or {}).values()]
+        for scope in trees:
+            for key in ("log syslogd setting", "log syslogd2 setting", "log syslogd3 setting", "log syslogd4 setting"):
+                sec = scope.get(key) or {}
+                if _as_str(sec.get("status"), "disable").lower() == "enable":
+                    syslog_enabled = True
+                    srv = _as_str(sec.get("server"))
+                    if srv and srv not in syslog_servers:
+                        syslog_servers.append(srv)
+                    enc = _as_str(sec.get("enc-algorithm"), "").lower()
+                    if enc and enc != "disable":
+                        syslog_tls = True
 
-        disk_sec = global_tree.get("log disk setting") or tree.get("log disk setting") or {}
-        mem_sec = global_tree.get("log memory setting") or tree.get("log memory setting") or {}
-        local_enabled = (
-            _as_str(disk_sec.get("status"), "disable").lower() == "enable"
-            or _as_str(mem_sec.get("status"), "disable").lower() == "enable"
-        )
-
-        filter_sec = global_tree.get("log syslogd filter") or tree.get("log syslogd filter") or {}
-        severity = _as_str(filter_sec.get("severity"), "")
+        local_enabled = False
+        severity = ""
+        for scope in trees:
+            disk_sec = scope.get("log disk setting") or {}
+            mem_sec = scope.get("log memory setting") or {}
+            if (
+                _as_str(disk_sec.get("status"), "disable").lower() == "enable"
+                or _as_str(mem_sec.get("status"), "disable").lower() == "enable"
+            ):
+                local_enabled = True
+            if not severity:
+                filter_sec = scope.get("log syslogd filter") or {}
+                severity = _as_str(filter_sec.get("severity"), "")
 
         return LoggingConfig(
             syslog_enabled=syslog_enabled,
@@ -683,31 +750,51 @@ class FortiOSParser(BaseParser):
             servers.append("fortiguard-ntp")
         return NtpConfig(enabled=ntpsync and bool(servers), servers=servers, authentication_enabled=auth_enabled)
 
-    def _parse_routing(self, tree: dict[str, Any], global_tree: dict[str, Any]) -> RoutingProtocolConfig:
-        bgp_sec = tree.get("router bgp") or global_tree.get("router bgp") or {}
-        bgp_neighbors = bgp_sec.get("neighbor", {}).get("_entries", {})
+    def _parse_routing(
+        self,
+        tree: dict[str, Any],
+        global_tree: dict[str, Any],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
+    ) -> RoutingProtocolConfig:
+        trees = [tree, global_tree, *(vdom_trees or {}).values()]
+        bgp_enabled = False
+        bgp_total = 0
         bgp_unauth: list[str] = []
-        for nbr_ip, data in bgp_neighbors.items():
-            if not data.get("password"):
-                bgp_unauth.append(nbr_ip)
-
-        ospf_sec = tree.get("router ospf") or global_tree.get("router ospf") or {}
-        ospf_ifaces = ospf_sec.get("ospf-interface", {}).get("_entries", {})
-        ospf_areas = ospf_sec.get("area", {}).get("_entries", {})
-        ospf_enabled = bool(ospf_ifaces or ospf_areas or ospf_sec.get("router-id"))
+        ospf_enabled = False
         ospf_unauth: list[str] = []
-        for area_id, data in ospf_areas.items():
-            if _as_str(data.get("authentication"), "none").lower() in {"none", ""}:
-                # Check if interfaces in this area explicitly configure md5
-                if not any(
-                    _as_str(iface.get("authentication"), "none").lower() in {"md5", "message-digest"}
-                    for iface in ospf_ifaces.values()
-                ):
-                    ospf_unauth.append(f"area-{area_id}")
+
+        seen_bgp: set[str] = set()
+        for scope in trees:
+            bgp_sec = scope.get("router bgp") or {}
+            bgp_neighbors = bgp_sec.get("neighbor", {}).get("_entries", {})
+            if bgp_neighbors or bgp_sec.get("as"):
+                bgp_enabled = True
+            for nbr_ip, data in bgp_neighbors.items():
+                if nbr_ip in seen_bgp:
+                    continue
+                seen_bgp.add(nbr_ip)
+                bgp_total += 1
+                if not data.get("password"):
+                    bgp_unauth.append(nbr_ip)
+
+            ospf_sec = scope.get("router ospf") or {}
+            ospf_ifaces = ospf_sec.get("ospf-interface", {}).get("_entries", {})
+            ospf_areas = ospf_sec.get("area", {}).get("_entries", {})
+            if ospf_ifaces or ospf_areas or ospf_sec.get("router-id"):
+                ospf_enabled = True
+            for area_id, data in ospf_areas.items():
+                if _as_str(data.get("authentication"), "none").lower() in {"none", ""}:
+                    if not any(
+                        _as_str(iface.get("authentication"), "none").lower() in {"md5", "message-digest"}
+                        for iface in ospf_ifaces.values()
+                    ):
+                        label = f"area-{area_id}"
+                        if label not in ospf_unauth:
+                            ospf_unauth.append(label)
 
         return RoutingProtocolConfig(
-            bgp_enabled=bool(bgp_neighbors or bgp_sec.get("as")),
-            bgp_neighbors_total=len(bgp_neighbors),
+            bgp_enabled=bgp_enabled,
+            bgp_neighbors_total=bgp_total,
             bgp_neighbors_unauthenticated=bgp_unauth,
             ospf_enabled=ospf_enabled,
             ospf_areas_unauthenticated=ospf_unauth,
@@ -718,9 +805,17 @@ class FortiOSParser(BaseParser):
         tree: dict[str, Any],
         global_tree: dict[str, Any],
         sys_global: dict[str, Any],
+        vdom_trees: dict[str, dict[str, Any]] | None = None,
     ) -> FortiOSSettings:
         def sec(name: str) -> dict[str, Any]:
-            return tree.get(name) or global_tree.get(name) or {}
+            if name in tree and tree[name]:
+                return tree[name]
+            if name in global_tree and global_tree[name]:
+                return global_tree[name]
+            for vtree in (vdom_trees or {}).values():
+                if name in vtree and vtree[name]:
+                    return vtree[name]
+            return {}
 
         dns_sec = sec("system dns")
         sys_settings = sec("system settings")

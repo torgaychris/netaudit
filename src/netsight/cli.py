@@ -220,8 +220,13 @@ def inspect(
 @app.command()
 def rules() -> None:
     """List all built-in NetSight audit rules."""
+    from netsight.rules.firewall import FIREWALL_RULE_METADATA
+
     all_rules = get_all_rules()
-    table = Table(title=f"NetSight Built-in Audit Rules (v{__version__}) — {len(all_rules) + 10} Rules", box=box.ROUNDED)
+    table = Table(
+        title=f"NetSight Built-in Audit Rules (v{__version__}) — {len(all_rules) + len(FIREWALL_RULE_METADATA)} Rules",
+        box=box.ROUNDED,
+    )
     table.add_column("Rule ID", style="cyan")
     table.add_column("Vendors")
     table.add_column("Severity")
@@ -234,20 +239,7 @@ def rules() -> None:
         vendors = ", ".join(v.value for v in r.supported_vendors)
         table.add_row(r.rule_id, vendors, r.default_severity.value, r.category.value, r.title, fw)
 
-    # Also summarize firewall logic checks
-    fw_rules = [
-        ("NS-FW-001", "CRITICAL", "Firewall & ACL Logic", "Default Firewall Policy Enforces Implicit Deny"),
-        ("NS-FW-002", "CRITICAL", "Firewall & ACL Logic", "No Overly Permissive 'Any/Any/All' Allow Policies"),
-        ("NS-FW-003", "HIGH", "Firewall & ACL Logic", "No Shadowed Firewall Policies (Conflicting Preceding Rules)"),
-        ("NS-FW-004", "LOW", "Firewall & ACL Logic", "No Redundant / Subsumed Firewall Policies"),
-        ("NS-FW-005", "HIGH", "Firewall & ACL Logic", "No Cleartext or High-Risk Services Permitted Across Security Zones"),
-        ("NS-FW-006", "HIGH", "Firewall & ACL Logic", "Untrusted / Boundary Allow Policies Use Specific Subnets"),
-        ("NS-FW-007", "MEDIUM", "Firewall & ACL Logic", "Traffic Logging Enabled on All Active Firewall Policies"),
-        ("NS-FW-008", "MEDIUM", "Firewall & ACL Logic", "IPS / Threat Inspection Profiles Applied to Boundary Allow Policies"),
-        ("NS-FW-009", "LOW", "Firewall & ACL Logic", "No Disabled or Stale Firewall Policies Retained"),
-        ("NS-FW-010", "MEDIUM", "Firewall & ACL Logic", "Stateless Packet Filters Enforce Granular Match Criteria"),
-    ]
-    for rid, sev, cat, title in fw_rules:
+    for rid, sev, cat, title in FIREWALL_RULE_METADATA:
         table.add_row(rid, "fortios, junos", sev, cat, title, "CIS, NIST, PCI, STIG")
 
     console.print(table)

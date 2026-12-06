@@ -22,21 +22,34 @@ from netsight.models.frameworks import ComplianceFramework as CF
 from netsight.parsers.utils import is_untrusted_zone_name
 from netsight.rules.base import AuditRule, ref
 
-HIGH_RISK_PORTS: dict[int, tuple[str, str]] = {
-    21: ("FTP", "Cleartext file transfer protocol"),
-    23: ("Telnet", "Cleartext remote terminal protocol"),
-    69: ("TFTP", "Unauthenticated cleartext file transfer"),
-    80: ("HTTP", "Unencrypted web traffic"),
-    135: ("MS-RPC", "Windows RPC endpoint mapper"),
-    137: ("NetBIOS-NS", "Legacy Windows name service"),
-    139: ("NetBIOS-SSN", "Legacy SMB/NetBIOS session service"),
-    161: ("SNMP", "Network management protocol (cleartext in v1/v2c)"),
-    445: ("SMB", "File sharing protocol targeted by ransomware/lateral movement"),
-    1433: ("MSSQL", "Direct database exposure"),
-    1521: ("Oracle SQL*Net", "Direct database exposure"),
-    3306: ("MySQL", "Direct database exposure"),
-    3389: ("RDP", "Remote Desktop exposed across security boundary"),
+HIGH_RISK_PORTS: dict[int, tuple[str, str, set[str]]] = {
+    21: ("FTP", "Cleartext file transfer protocol", {"tcp"}),
+    23: ("Telnet", "Cleartext remote terminal protocol", {"tcp"}),
+    69: ("TFTP", "Unauthenticated cleartext file transfer", {"udp"}),
+    80: ("HTTP", "Unencrypted web traffic", {"tcp"}),
+    135: ("MS-RPC", "Windows RPC endpoint mapper", {"tcp", "udp"}),
+    137: ("NetBIOS-NS", "Legacy Windows name service", {"udp", "tcp"}),
+    139: ("NetBIOS-SSN", "Legacy SMB/NetBIOS session service", {"tcp"}),
+    161: ("SNMP", "Network management protocol (cleartext in v1/v2c)", {"udp", "tcp"}),
+    445: ("SMB", "File sharing protocol targeted by ransomware/lateral movement", {"tcp"}),
+    1433: ("MSSQL", "Direct database exposure", {"tcp"}),
+    1521: ("Oracle SQL*Net", "Direct database exposure", {"tcp"}),
+    3306: ("MySQL", "Direct database exposure", {"tcp"}),
+    3389: ("RDP", "Remote Desktop exposed across security boundary", {"tcp", "udp"}),
 }
+
+FIREWALL_RULE_METADATA: list[tuple[str, str, str, str]] = [
+    ("NS-FW-001", "CRITICAL", "Firewall & ACL Logic", "Default Firewall Policy Enforces Implicit Deny"),
+    ("NS-FW-002", "CRITICAL", "Firewall & ACL Logic", "No Overly Permissive 'Any/Any/All' Allow Policies"),
+    ("NS-FW-003", "HIGH", "Firewall & ACL Logic", "No Shadowed Firewall Policies (Conflicting Preceding Rules)"),
+    ("NS-FW-004", "LOW", "Firewall & ACL Logic", "No Redundant / Subsumed Firewall Policies"),
+    ("NS-FW-005", "HIGH", "Firewall & ACL Logic", "No Cleartext or High-Risk Services Permitted Across Security Zones"),
+    ("NS-FW-006", "HIGH", "Firewall & ACL Logic", "Untrusted / Boundary Allow Policies Use Specific Subnets"),
+    ("NS-FW-007", "MEDIUM", "Firewall & ACL Logic", "Traffic Logging Enabled on All Active Firewall Policies"),
+    ("NS-FW-008", "MEDIUM", "Firewall & ACL Logic", "IPS / Threat Inspection Profiles Applied to Boundary Allow Policies"),
+    ("NS-FW-009", "LOW", "Firewall & ACL Logic", "No Disabled or Stale Firewall Policies Retained"),
+    ("NS-FW-010", "MEDIUM", "Firewall & ACL Logic", "Stateless Packet Filters Enforce Granular Match Criteria"),
+]
 
 
 def _parse_nets(cidrs: list[str]) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
@@ -60,13 +73,35 @@ def _zones_cover(sup_zones: list[str], sub_zones: list[str]) -> bool:
 def _cidrs_cover(sup_cidrs: list[str], sub_cidrs: list[str]) -> bool:
     if not sup_cidrs or not sub_cidrs:
         return False
-    if any(c in {"0.0.0.0/0", "::/0"} for c in sup_cidrs):
-        return True
     sup_nets = _parse_nets(sup_cidrs)
-    sub_nets = _parse_nets(sub_cidrs)
-    if not sup_nets or not sub_nets:
-        return set(sub_cidrs).issubset(set(sup_cidrs))
-    for sn in sub_nets:
+    sup_raw = set(sup_cidrs)
+
+    for sub in sub_cidrs:
+        if sub in sup_raw:
+            continue
+        # Handle IP range strings like "10.0.0.1-10.0.0.10"
+        if "-" in sub and "/" not in sub:
+            start_s, end_s = sub.split("-", 1)
+            try:
+                start_ip = ipaddress.ip_address(start_s.strip())
+                end_ip = ipaddress.ip_address(end_s.strip())
+            except ValueError:
+                return False
+            if not any(
+                start_ip.version == pn.version and end_ip.version == pn.version and start_ip in pn and end_ip in pn
+                for pn in sup_nets
+            ):
+                return False
+            continue
+
+        try:
+            sn = ipaddress.ip_network(sub, strict=False)
+        except ValueError:
+            # Non-IP (e.g. FQDN) only covered by exact match or IPv4 wildcard
+            if "0.0.0.0/0" not in sup_raw:
+                return False
+            continue
+
         if not any(
             sn.version == pn.version and sn.subnet_of(pn)  # type: ignore[arg-type]
             for pn in sup_nets
@@ -225,8 +260,11 @@ def analyze_firewall_policies(device: DeviceConfig) -> tuple[list[Finding], Poli
                 for pr in pol.resolved_ports:
                     if pr.protocol == "any" and pr.start_port == 0 and pr.end_port == 65535:
                         continue  # Already captured by any/any/ALL or broad rules
-                    for port, (svc_name, desc) in HIGH_RISK_PORTS.items():
-                        if pr.start_port <= port <= pr.end_port:
+                    if pr.end_port - pr.start_port > 1000:
+                        continue  # Avoid false positives on broad ephemeral/dynamic ranges (e.g. 1024-65535)
+                    for port, (svc_name, desc, protos) in HIGH_RISK_PORTS.items():
+                        proto_match = pr.protocol in {"any", "ip"} or pr.protocol in protos
+                        if proto_match and pr.start_port <= port <= pr.end_port:
                             matched_risks.append(f"{svc_name} (port {port}): {desc}")
                 if matched_risks:
                     high_risk_hits.append((pol, sorted(set(matched_risks))))
